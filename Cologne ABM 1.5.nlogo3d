@@ -1,0 +1,2874 @@
+globals
+[
+   meander_rec_rate ;variable to regulate the meander footprint and the NBS of meander reconstruction
+
+   ;; soil water retention variables ;;
+   soil_humidity
+   soil_suction ; related to soil humidity
+
+   ;; vegetation variables ;;
+   ntree_num  ; number of patches with trees of naturally green areas
+   nshrub_num ; number of patches with shrubs of naturally green areas
+   nveg_ratio ; ratio of trees over shrubs of naturally green areas
+   fshrub_num ; number of patches with vegetation of fluvial areas
+   utree_num  ; number of patches with trees of urban green areas
+   ushrub_num ; number of patches with shrubs of urban green areas
+   uveg_ratio ; ratio of trees over shrubs of urban green areas
+
+   flora ; IVI, composite index to monitor the diversity and density of flora species
+   veg_cover ; ratio between vegetation elements (vgts) and total area (patches)
+   ideal_veg ; intial IVI at tick 0, estimated at 79.33 for woody plants in urban green spaces by Muthulingam & Thangavel, 2012
+   current_regeneration_rate ; the regeneration rate of every tick, as defined by soil humidity and fertility
+   sfi ; soil fertility index calculated as: SFI= organic C% + pH adjusted from Panwar et al. 2011
+   ideal_sfi ;  soil fertility index for min carbon content 5% and max soil acidity 6.0
+   vegetation   ; composite index to monitor the condition of the flora and the soil fertility
+
+   ;; biodiversity variables ;;
+   flora_diversity ; Shannon's divesity index (H') -Σp*lnp (Morris et al. 2014) at the beginning of the simulation
+   fl_d ; Shannon's divesity index (H') at every tick
+   fauna_diversity ; correlated to flora_diversity and soil quality according to Qian 2007
+   fn_d ; fauna diversity at every tick
+   ideal_biodiversity ; ideal biodiversity value calculated at the begginging of the run
+   biodiversity ; total biodiversity performance index assessed in every tick
+
+   ;; economic variables ;;
+   std_socioeconomic ; base case of socio-economic index at the setup of the run
+   socioeconomic ; assessed socioeconomic index in every tick
+
+   ;; BUTTONS, SWITCHES AND SLIDERS ;;
+   ; meander_reconstruction ; NBS alternative defined by end-user
+      ; menader_rec_type ; [moderate, extensive] chooser (qualitative) to determine the extent of the meander reconstruction
+   ; riparian_revegetation ; NBS alternative defined by end-user
+      ; rip_reveg_rate ; [0,1,2] variable to define the intensity of riparian revegatation (intervention)
+   ; tree_planting ; NBS alternative defined by end-user
+      ; tree_plant_rate ; [10-30%] variable to define the intensity of tree planting (intervention)
+   ; drought? ; switch to start the procedure of drought
+      ; drought_duration ; user-defined varaible for the duration of the drought
+   ; flood? ; switch to start the procedures of flood
+      ; flood_intensity ; 0, 1, 2 and 3 defines the size of flooded area
+]
+
+breed [nvgts nvgt]
+breed [fvgts fvgt]
+breed [uvgts uvgt]
+breed [anms anm]
+
+patches-own
+[
+  is-natural?  ;whether a patch represents natural surface
+  is-paved?    ;whether a patch represents paved surface
+  is-agric?    ;whether a patch represents agricultural land
+  atmosphere?  ;whether a patch represents atmospheric volume
+
+  ; related to soil water retention
+  surface      ; composite index of surface characterisitcs (LID BMP parameter)
+               ; storage depth/berm height/barrel height, vegetation volume, surface roughness, surface slope
+  soil         ; composite index of soil characterisitcs (LID BMP parameter)
+               ; wilting point, humidity
+  soil_water_retention ; index combining both the surfance and soil indices
+  surface_roughness; 0.1 for soil and different vegetation roughness
+  ideal_roughness; 0.1 for RG
+  vegetation_volume ; average size of vegetation agents in radius 3 of the examined patch
+  ideal_vegetation_volume ;5/100 for RG
+  ideal_soil_humidity; 0.32 /32% for normal clay (Minnesota Stormwater Manual, 2022)
+  s_h; soil humidity of patches
+  max_soil_humidity; 0.45 for average normal clay
+  wilting_point; 0.20 minimum amount of water in the soil that the plant requires not to wilt
+  min_wilting_point; 0.15 for normal clay (Minnesota Stormwater Manual, 2022)
+  ideal_soil_suction ; max soil suction for 32% relative humidity in 25oC
+
+  ; related to vegetation
+  organic_content; percnetage of organic material in soil, necessary for the vegetation
+
+  ; related to air quality - cooling due to shading and evapotranspiration and reduction of the pollution levels
+  cooling ; percentage of air patches with reduced temperature * mean temperature reduction
+  cool_dif ; absolute mean temperature difference during daytime determined by Kim et al. 2024
+
+  ; related to socioeconomic ecosystem
+  s-e_pro ; index for the socioeconomic productivity per land use (agriculture, urban, green spaces)
+  s-e
+  attractiveness ; index for socio-economic attractiveness per land use
+  att
+
+]
+
+turtles-own
+[
+  ; related to flora health condition
+  plants_condition ; composite index comprising the flora population diversity and regeneration
+                   ; density, frequency, abandance and importance value as well as the natural regeneration rate
+
+]
+
+
+to setup
+  clear-all
+  import-pcolors "Background and contours.png"
+  setup-model
+  setup-NBS_conditions
+  setup-vegetation
+  setup-soil-water-retention
+  setup-biodiversity
+  setup-socioeconomic
+  reset-ticks
+end
+
+
+to go
+  assess-soil-water-retention
+  assess-vegetation
+  assess-biodiversity
+  assess_socioeconomic
+  if drought?
+     [drought]
+  if flood? = true and drought? = false
+    [flood
+     retain_water]
+
+  regenerate_trees
+
+  tick
+
+  if ticks >= 25
+    [stop]
+
+end
+
+;;; SETUP PROCEDURES ;;;  SETUP PROCEDURES ;;;  SETUP PROCEDURES ;;;
+
+to setup-model
+  ;;; setup green areas ;;;
+  ask patches with [pcolor >= 57.0 and pcolor < 58]
+    [set pcolor green
+     set is-natural? true]
+  ask patches with [pcolor = green]
+     [set organic_content 50
+      set is-paved? false
+      set atmosphere? false]
+
+  ask patches with [pcolor >= 58 and pcolor <= 69]
+    [set pcolor 57
+     set is-natural? true]
+  ask patches with [pcolor != 57 or pcolor != cyan]
+    [if count neighbors4 with [pcolor = 57 or pcolor = cyan] >= 3
+      [set pcolor 57
+       set is-natural? true]]
+  ask patches with [pcolor = 57]
+      [set is-paved? false
+       set atmosphere? false
+       set organic_content 36]
+
+ ;;; setup permeable productive land ;;;
+ ask patches with [pcolor >= 39 and pcolor <= 40 and pycor > 10]
+    [set pcolor 37
+     set is-natural? true]
+ ask patches with [pcolor != 37]
+    [if count neighbors4 with [pcolor = 37] >= 3
+      [set pcolor 37
+       set is-natural? true]]
+ ask patches with [pcolor = 37]
+    [set is-paved? false
+     set atmosphere? false
+     set is-agric? true
+     set organic_content 60]
+
+  ;;; setup fluvial areas ;;;
+  ask patches with [pcolor >= 75.0 and pcolor < 110]
+    [set pcolor cyan
+     set atmosphere? false
+     set is-natural? true]
+  ;;;;;; specific exceptions ;;;;;
+  ask patches with [pxcor >= -44 and pxcor <= -39 and pycor = 30 and pzcor = 0]
+    [set pcolor cyan
+     set atmosphere? false
+     set is-natural? true]
+
+  ask (patch-set patch -51 24 0 patch -50 25 0 patch -49 26 0 patch -48 27 0 patch -47 28 0 patch -45 30 0
+                 patch -53 22 0 patch -54 21 0 patch -55 20 0 patch -55 19 0 patch -57 17 0
+                 patch -37 31 0 patch -36 32 0 patch -35 33 0 patch -34 32 0 patch -33 32 0 patch -32 31 0 patch -31 31 0)
+      [set pcolor cyan
+       set is-natural? true]
+
+  ask patches with [pcolor = cyan]
+    [set organic_content 60]
+
+  ;;; setup built environment ;;;
+  ask patches with [pzcor = 0 and is-natural? != true]
+    [set pcolor 8
+     set is-paved? true
+     set is-natural? false
+     set atmosphere? false
+     set organic_content 5]
+
+  ask patches with [pcolor = 8]
+    [if count neighbors4 with [pcolor = green or pcolor = cyan] >= 3
+      [set pcolor green
+       set is-natural? true
+       set organic_content 50]]
+
+  ask patches with [pcolor = 0]
+    [set is-natural? true
+     set atmosphere? true]
+
+end
+
+to setup-vegetation
+
+  ;;; Natural green ;;;
+  set ntree_num 60
+  set nshrub_num ntree_num
+  set nveg_ratio 2
+  let ntrees n-of ntree_num patches with [pcolor = green]
+  ask ntrees
+    [sprout-nvgts 1 [set color green
+                     set zcor size
+                     set shape "circle"
+                     set size (random-normal 0.719 0.09) ]]
+  ask ntrees
+    [let nshrubs n-of nshrub_num other patches with [pcolor = green]
+     ask nshrubs
+         [sprout-nvgts nveg_ratio [set color green
+                                   set shape "circle"
+                                   set size (random-normal 0.24 0.03)
+                                   set zcor size + 0.3
+                                   forward 0.5]]]
+
+  ;;; Fluvial green ;;;
+  set fshrub_num 3
+  let fshrubs patches with [pcolor = cyan]
+  ask fshrubs
+     [sprout-fvgts fshrub_num [set color cyan
+                               set shape "circle"
+                               set size (random-normal 0.24 0.03)
+                               set zcor size + 0.3
+                               forward random-float 0.5]]
+
+  ;;; Urban green ;;;
+  set utree_num 50
+  set ushrub_num utree_num
+  set uveg_ratio 2
+  let utrees n-of utree_num patches with [pcolor = 57]
+  ask utrees
+    [sprout-uvgts 1 [set color green
+                     set zcor size
+                     set shape "circle"
+                     set size (random-normal 0.719 0.09) ]]
+
+ ask utrees
+    [let ushrubs n-of ushrub_num other patches with [pcolor = 57]
+     ask ushrubs
+         [sprout-nvgts uveg_ratio [set color green
+                                   set shape "circle"
+                                   set size (random-normal 0.24 0.03)
+                                   set zcor size + 0.3
+                                   forward random-float 0.5]]]
+ ;;; Tree Planting
+    set_tree_planting
+
+
+ ;;; Agricultural land ;;;
+
+end
+
+to setup-NBS_conditions
+
+ ;; Meander Reconstruction
+ if meander_reconstruction = true and meander_rec_type = "moderate"
+  [set meander_rec_rate 2
+   ask patches with [pcolor = 55 or pcolor = 57 ]
+    [if count neighbors4 with [pcolor = cyan] >= meander_rec_rate
+      [set pcolor cyan
+       set is-natural? true]] ]
+
+ if meander_reconstruction = true and meander_rec_type = "extensive"
+  [set meander_rec_rate 2
+   ask patches with [pcolor != 55 or pcolor != cyan ]
+    [if count neighbors4 with [pcolor = cyan] >= meander_rec_rate
+      [set pcolor cyan
+       set is-natural? true]] ]
+
+  ;;; Riparian Revegetation
+  if riparian_revegetation = false
+    [set fshrub_num 3]
+
+  if riparian_revegetation = true and rip_reveg_rate = 0
+    [ask patches with [pcolor = cyan]
+       [sprout-fvgts 1 [forward 0.2]] ]
+  if riparian_revegetation = true and rip_reveg_rate = 1
+    [ask patches with [pcolor = cyan]
+       [sprout-fvgts 3 [set size (random-normal 0.48 0.06)
+                        set zcor size + 0.3
+                        forward (random-normal 0.04 0.06)]]]
+  if riparian_revegetation = true and rip_reveg_rate = 2
+    [ask patches with [pcolor = cyan]
+       [sprout-fvgts 6 [set size (random-normal 0.6 0.09)
+                        set zcor size + 0.3
+                        forward (random-normal 0.1 0.1)]] ]
+  ask fvgts [set color cyan
+             set shape "circle"
+             set size (random-normal 0.24 0.03)
+             set zcor size + 0.3
+             forward random-float 0.5]
+end
+
+to set_tree_planting
+
+  if tree_planting = true
+      [let u_trees count uvgts with [size >= 0.5]
+       ask n-of (u_trees * (tree_plant_rate / 100)) uvgts with [size < 0.7]
+                   [set size (random-normal 0.719 0.09)]
+      let n_trees count nvgts with [size >= 0.5]
+       ask n-of (n_trees * (tree_plant_rate / 100)) nvgts with [size < 0.7]
+                   [set size (random-normal 0.719 0.09)]]
+
+end
+
+to setup-soil-water-retention
+ask patches with [atmosphere? = false]
+  [set ideal_vegetation_volume 0.05
+   set ideal_roughness 0.1
+   set ideal_soil_humidity 0.32
+   set s_h ideal_soil_humidity
+   set soil_humidity mean [s_h] of patches with [pzcor = 0]
+   set max_soil_humidity 0.40
+   set min_wilting_point 0.15
+   set ideal_soil_suction -0.00001 * ((8.314 * 298)/ 1 * 18.016) * ln(0.32)]
+
+ifelse soil_humidity != 0
+  [set soil_suction -0.00001 * ((8.314 * soil_temperature)/ 1 * 18.016) * ln(soil_humidity)]
+  [set soil_suction -0.00001 * (8.314 * soil_temperature)/ 1 * 18.016 ]
+
+ ask patches with [pzcor = 0]
+    [ifelse any? turtles-here
+      [set vegetation_volume mean [size] of turtles in-radius 1]
+      [set vegetation_volume 0]]
+
+ ask patches
+     [ifelse vegetation_volume > 0.001
+        [set surface_roughness vegetation_volume ]
+        [set surface_roughness 0.10]  ]
+
+
+end
+
+to setup-biodiversity
+
+   ask (turtles)
+       [let diversity_1 (count nvgts with [size <= 0.30] / count turtles) ; Shannon's divesity index (H') in Morris et al. 2014
+        let diversity_2 (count nvgts with [size > 0.30] / count turtles)
+        let diversity_3 (count fvgts / count turtles)
+        let diversity_4 (count uvgts with [size <= 0.70] / count turtles)
+        let diversity_5 (count uvgts with [size > 0.70] / count turtles)
+
+        set flora_diversity -1 * diversity_1 * ln diversity_1 + -1 * diversity_2 * ln diversity_2 +
+                            -1 * diversity_3 * ln diversity_3 + -1 * diversity_4 * ln diversity_4 +
+                            -1 * diversity_5 * ln diversity_5]
+
+   set fauna_diversity (flora_diversity * 0.80) + (2.43 * 0.20) ; 4.43 calculated mean soil fertility at the ideal beginning
+   set ideal_biodiversity flora_diversity + fauna_diversity
+
+end
+
+to setup-socioeconomic
+
+  ask patches with [is-agric? = true]
+      [set s-e_pro (soil / 2) + 3 ; 3:equivalent of economic production
+       set attractiveness NBS_attractiveness / 3]
+
+  ask patches with [pcolor = green]
+      [set s-e_pro (soil + ideal_biodiversity)
+       set attractiveness NBS_attractiveness]
+
+  ask patches with [pcolor = 57]
+      [set s-e_pro (surface + soil + ideal_biodiversity) + 1 ;1:equivalent of economic production
+       set attractiveness NBS_attractiveness * 2]
+
+  ask patches with [pcolor = cyan]
+      [set s-e_pro (surface + soil + ideal_biodiversity)
+       set attractiveness NBS_attractiveness * 2]
+
+  ask patches with [is-paved? = true]
+      [set s-e_pro (surface + ideal_biodiversity) + 2 ;2:equivalent of economic production
+       set attractiveness NBS_attractiveness]
+
+  set std_socioeconomic mean [s-e_pro + attractiveness] of patches
+
+end
+
+
+;;; ASSESSMENT PROCEDURES ;;;  ASSESSMENT PROCEDURES ;;;  ASSESSMENT PROCEDURES ;;;
+
+to assess-soil-water-retention
+
+  ask patches with [ideal_vegetation_volume > 0]
+       [set surface (((vegetation_volume - ideal_vegetation_volume)/ ideal_vegetation_volume) / 2 +
+                     ((surface_roughness - ideal_roughness) / ideal_roughness) / 2 ) * 100
+
+        set soil (((max_soil_humidity - s_h) / ideal_soil_humidity) / 3 +
+                  ((s_h - min_wilting_point ) / min_wilting_point) / 3 +
+                  ((soil_suction) / ideal_soil_suction) / 3 ) * 100 ]
+
+  ask patches
+    [set soil_water_retention (surface / 2) + (soil / 2)]
+
+end
+
+to assess-vegetation
+
+  ask patches with [atmosphere? = false]
+    [ifelse organic_content > 1 ;and soil_humidity > 0 min_wilting_point and soil_humidity < max_soil_humidity
+       [set sfi (organic_content / 100) + (soil_humidity / min_wilting_point) + (max_soil_humidity / soil_humidity)] ;average soil pH at 6.5
+       [set sfi 0]
+     set ideal_sfi 21.785 + (60 / 30) + (45 / 30)] ;21.785 :mean [organic_content] of patches of the ground
+
+     set veg_cover count (turtle-set nvgts fvgts uvgts) / count patches with [pzcor = 0]
+
+  if ticks = 1
+     [set ideal_veg count patches with [is-natural? ] * 3 / count patches with [pzcor = 0] ]
+   if ideal_veg > 0 ;; set a standard ideal_veg for this type of city
+     [set flora (veg_cover - ideal_veg) / ideal_veg] ;
+
+   ;if sfi > 0 and soil_humidity > 0.20
+   ;    [set current_regeneration_rate ((organic_content / 20) * regeneration_rate +  regeneration_rate)]
+
+   let sfi_perf (sfi - ideal_sfi / ideal_sfi)
+   set vegetation flora + sfi_perf
+
+end
+
+
+to assess-biodiversity
+
+  ask (turtles)
+       [let diversity_1 (count nvgts with [size <= 0.30] / count turtles) ; Shannon's divesity index (H') in Morris et al. 2014
+        let diversity_2 (count nvgts with [size > 0.30] / count turtles)
+        let diversity_3 (count fvgts / count turtles)
+        let diversity_4 (count uvgts with [size <= 0.70] / count turtles)
+        let diversity_5 (count uvgts with [size > 0.70] / count turtles)
+
+        set fl_d -1 * diversity_1 * ln diversity_1 + -1 * diversity_2 * ln diversity_2 +
+                 -1 * diversity_3 * ln diversity_3 + -1 * diversity_4 * ln diversity_4 +
+                 -1 * diversity_5 * ln diversity_5]
+
+  set fn_d (fl_d * 0.80) + (mean [soil] of patches * 0.20)
+  set biodiversity ((fl_d + fn_d) - ideal_biodiversity ) / ideal_biodiversity
+
+end
+
+to assess_socioeconomic
+
+  ask patches with [is-agric? = true]
+      [set s-e (soil / 2) + 3 ; 3:equivalent of economic production
+       set att NBS_attractiveness / 3]
+
+  ask patches with [pcolor = green]
+      [set s-e (soil / 2  + ideal_biodiversity)
+       set att NBS_attractiveness]
+
+  ask patches with [pcolor = 57]
+      [set s-e (surface / 2 + soil / 2  + ideal_biodiversity) + 1 ;1:equivalent of economic production
+       set att NBS_attractiveness * 2]
+
+  ask patches with [pcolor = cyan]
+      [set s-e (surface / 2 + soil / 2  + ideal_biodiversity)
+       set att NBS_attractiveness * 2]
+
+  ask patches with [is-paved? = true]
+      [set s-e (surface / 2 + ideal_biodiversity) + 2 ;2:equivalent of economic production
+       set att NBS_attractiveness]
+
+  set socioeconomic (mean [s-e + att] of patches - std_socioeconomic) / std_socioeconomic
+
+end
+
+;;; NORMAL PROCEDURES ;;; NORMAL PROCEDURES ;;;  NORMAL PROCEDURES ;;;
+
+to regenerate_trees
+
+  ask n-of random 6 nvgts
+       [die]
+
+  ask n-of random 6 uvgts
+       [die]
+
+  ask n-of random 6 fvgts
+       [die]
+
+  ask n-of 10 patches with [pcolor = green and soil_humidity < max_soil_humidity and soil_humidity > min_wilting_point]
+      [sprout-nvgts 1 * ((max_soil_humidity - soil_humidity) / ideal_soil_humidity)
+        [set color green
+         set shape "circle"
+         set size (random-normal 0.24 0.03)
+         set zcor size + 0.3]]
+
+  ask n-of 10 patches with [pcolor = 57 and soil_humidity < max_soil_humidity and soil_humidity > min_wilting_point]
+      [sprout-uvgts 1 * ((max_soil_humidity - soil_humidity) / ideal_soil_humidity)
+        [set color green
+         set shape "circle"
+         set size (random-normal 0.24 0.03)
+         set zcor size + 0.3]]
+
+  ask n-of 10 patches with [pcolor = cyan and soil_humidity < max_soil_humidity and soil_humidity > min_wilting_point]
+      [sprout-fvgts 1 * ((max_soil_humidity - soil_humidity) / ideal_soil_humidity)
+         [set color cyan
+          set shape "circle"
+          set size (random-normal 0.24 0.03)
+          set zcor size + 0.3]]
+
+end
+
+to retain_water
+
+if flood? = false
+  [ask patches with [pzcor = 0]
+   [if any? patches with [s_h > ideal_soil_humidity]
+     [ask patches with [is-natural? = true]
+        [set s_h s_h * (1 - soil_suction)]
+
+      ask patches with [is-paved? = true]
+        [set s_h s_h * (1 - soil_suction / 2)]]]
+
+       ask patches with [pzcor = 0]
+     [if s_h > ideal_soil_humidity
+        [set pcolor (s_h * 100) + 60]] ]
+
+  ask patches with [pzcor = 0 and is-natural? = true]
+     [if not any? patches with [s_h > ideal_soil_humidity]
+        [set s_h ideal_soil_humidity]]
+
+end
+
+;;; DISRUPTIVE EVENTS ;;; DISRUPTIVE EVENTS ;;; DISRUPTIVE EVENTS ;;;
+
+to drought
+
+  set soil_temperature 303
+
+  ask patches with [is-natural? = true and pzcor = 0]
+    [set s_h ideal_soil_humidity * (1 - ticks * 10) ]
+
+  ask patches with [is-paved? = true]
+       [set s_h s_h * (1 - soil_suction / 2)]
+
+  if ticks > drought_duration
+    [set drought? false]
+
+end
+
+
+to flood
+
+
+  if flood_intensity = "0"
+    [ask (patch-set patch -1 8 0 patch -1 9 0 patch 0 8 0 patch 1 8 0 patch 0 9 0 patch 1 9 0 patch 0 10 0 patch 1 10 0
+                    patch 27 -30 0 patch 27 -29 0 patch 28 -30 0 patch 28 -29 0
+                    patch -61 14 0 patch -62 14 0 patch -61 13 0 patch -62 13 0 patch -63 13 0 patch -63 12 0 patch -64 12 0)
+      [set s_h max_soil_humidity]
+
+      ask (patch-set patch -1 8 1 patch -1 9 1 patch 0 8 1 patch 1 8 1 patch 0 9 1 patch 1 9 1 patch 0 10 1 patch 1 10 1
+                     patch 27 -30 1 patch 27 -29 1 patch 28 -30 1 patch 28 -29 1
+                     patch -61 14 1 patch -62 14 1 patch -61 13 1 patch -62 13 1 patch -63 13 1 patch -63 12 1 patch -64 12 1)
+           with [any? turtles-here]
+               [ask turtles-here
+                 [die]] ]
+
+  if flood_intensity = "1"
+     [ask (patch-set  patch 0 8 0 patch 27 -29 0 patch -61 13 0 )
+        [ask patches with [pzcor = 0] in-radius 3
+           [set s_h max_soil_humidity ]]
+
+      ask (patch-set  patch 0 8 1 patch 27 -29 1 patch -61 13 1 )
+        [ask patches with [pzcor = 1 and any? turtles-here] in-radius 3
+               [ask turtles-here
+            [die]]] ]
+
+  if flood_intensity = "2"
+     [ask (patch-set  patch 0 8 0 patch 27 -29 0 patch -61 13 0 )
+        [ask patches with [pzcor = 0] in-radius 6
+           [set s_h max_soil_humidity ]]
+
+      ask (patch-set  patch 0 8 1 patch 27 -29 1 patch -61 13 1 )
+        [ask patches with [pzcor = 1 and any? turtles-here] in-radius 6
+               [ask turtles-here
+            [die]]] ]
+
+  if flood_intensity = "3"
+     [ask (patch-set  patch 0 8 0 patch 27 -29 0 patch -61 13 0 )
+        [ask patches with [pzcor = 0] in-radius 9
+           [set s_h max_soil_humidity ]]
+
+      ask (patch-set  patch -20 -16 0 )
+        [ask patches with [pzcor = 0] in-radius 3
+           [set s_h max_soil_humidity ]]
+
+      ask (patch-set  patch 0 8 1 patch 27 -29 1 patch -61 13 1 )
+        [ask patches with [pzcor = 1 and any? turtles-here] in-radius 9
+               [ask turtles-here
+            [die]]] ]
+
+
+  ask patches with [pzcor = 0]
+     [if s_h > ideal_soil_humidity
+        [set pcolor (s_h * 100) + 60]]
+
+   if ticks > drought_duration + 2
+        [set flood? false]
+
+;     if ticks > 2
+;        [set flood? false]
+
+
+end
+@#$#@#$#@
+GRAPHICS-WINDOW
+0
+0
+1685
+1062
+-1
+-1
+13.0
+1
+10
+1
+1
+1
+0
+1
+1
+1
+-64
+64
+-40
+40
+0
+16
+1
+0
+1
+ticks
+30.0
+
+BUTTON
+7
+10
+70
+43
+setup
+setup
+NIL
+1
+T
+OBSERVER
+NIL
+NIL
+NIL
+NIL
+1
+
+BUTTON
+79
+10
+152
+43
+go once
+go
+NIL
+1
+T
+OBSERVER
+NIL
+NIL
+NIL
+NIL
+1
+
+TEXTBOX
+423
+42
+573
+60
+NBS alternatives
+14
+0.0
+1
+
+SWITCH
+393
+149
+559
+182
+riparian_revegetation
+riparian_revegetation
+1
+1
+-1000
+
+SWITCH
+392
+65
+559
+98
+meander_reconstruction
+meander_reconstruction
+1
+1
+-1000
+
+SWITCH
+392
+224
+558
+257
+tree_planting
+tree_planting
+1
+1
+-1000
+
+TEXTBOX
+222
+42
+372
+60
+Disruptive Events
+14
+0.0
+0
+
+TEXTBOX
+159
+11
+330
+29
+By default: Do Nothing Scenario
+10
+0.0
+1
+
+SLIDER
+419
+184
+559
+217
+rip_reveg_rate
+rip_reveg_rate
+0
+2
+1.0
+1
+1
+NIL
+HORIZONTAL
+
+CHOOSER
+421
+101
+559
+146
+meander_rec_type
+meander_rec_type
+"moderate" "extensive"
+0
+
+SLIDER
+419
+260
+559
+293
+tree_plant_rate
+tree_plant_rate
+10
+50
+20.0
+10
+1
+%
+HORIZONTAL
+
+TEXTBOX
+11
+50
+161
+68
+Properties of soil
+12
+0.0
+1
+
+SLIDER
+7
+110
+161
+143
+soil_temperature
+soil_temperature
+243
+350
+298.0
+1
+1
+K
+HORIZONTAL
+
+MONITOR
+8
+147
+78
+192
+surface (%)
+mean [surface] of patches with [is-natural? = true]
+3
+1
+11
+
+MONITOR
+83
+147
+161
+192
+soil (%)
+mean [soil] of patches
+3
+1
+11
+
+TEXTBOX
+10
+196
+160
+214
+Properties of vegetation
+12
+0.0
+1
+
+PLOT
+11
+438
+378
+611
+Performance scores
+time
+(%)
+0.0
+10.0
+-10.0
+10.0
+true
+true
+"" ""
+PENS
+"soil retention" 1.0 0 -6459832 true "" "plot mean [soil_water_retention] of patches"
+"vegetation" 1.0 0 -10899396 true "" "plot vegetation"
+"" 1.0 0 -16777216 false "" "plot 0"
+"biodiversity" 1.0 0 -955883 true "" "plot biodiversity"
+"socioeconomic" 1.0 0 -13345367 true "" "plot socioeconomic"
+
+MONITOR
+101
+216
+189
+261
+flora index (%)
+flora
+3
+1
+11
+
+MONITOR
+381
+438
+459
+479
+soil retention
+mean [soil_water_retention] of patches
+3
+1
+10
+
+MONITOR
+381
+481
+459
+522
+NIL
+vegetation
+3
+1
+10
+
+MONITOR
+9
+215
+96
+260
+soil fertility (%)
+(sfi - ideal_sfi / ideal_sfi)
+3
+1
+11
+
+TEXTBOX
+11
+263
+161
+281
+Properties of biodiversity
+12
+0.0
+1
+
+MONITOR
+9
+282
+91
+327
+flora diverisity
+fl_d
+3
+1
+11
+
+MONITOR
+94
+282
+185
+327
+fauna diveristy
+fn_d
+3
+1
+11
+
+MONITOR
+381
+525
+460
+566
+biodiversity
+biodiversity
+3
+1
+10
+
+TEXTBOX
+10
+331
+237
+361
+Properties of socioeconomic ecosystem
+12
+0.0
+1
+
+SLIDER
+9
+351
+147
+384
+NBS_attractiveness
+NBS_attractiveness
+0
+1
+0.5
+.1
+1
+NIL
+HORIZONTAL
+
+MONITOR
+382
+570
+459
+611
+socioeconomic
+socioeconomic
+3
+1
+10
+
+MONITOR
+9
+389
+103
+434
+base line index
+std_socioeconomic
+3
+1
+11
+
+SWITCH
+221
+137
+346
+170
+flood?
+flood?
+1
+1
+-1000
+
+SWITCH
+221
+65
+345
+98
+drought?
+drought?
+1
+1
+-1000
+
+MONITOR
+7
+67
+90
+108
+soil humidity
+soil_humidity
+2
+1
+10
+
+SLIDER
+237
+100
+345
+133
+drought_duration
+drought_duration
+0
+10
+3.0
+1
+1
+NIL
+HORIZONTAL
+
+MONITOR
+238
+222
+346
+263
+flooded area (%)
+100 * (count patches with [s_h > ideal_soil_humidity] / count patches with [pzcor = 0])
+2
+1
+10
+
+CHOOSER
+238
+174
+346
+219
+flood_intensity
+flood_intensity
+"0" "1" "2" "3"
+2
+
+@#$#@#$#@
+## WHAT IS IT?
+
+(a general understanding of what the model is trying to show or explain)
+
+## HOW IT WORKS
+
+(what rules the agents use to create the overall behavior of the model)
+
+## HOW TO USE IT
+
+(how to use the model, including a description of each of the items in the Interface tab)
+
+## THINGS TO NOTICE
+
+(suggested things for the user to notice while running the model)
+
+## THINGS TO TRY
+
+(suggested things for the user to try to do (move sliders, switches, etc.) with the model)
+
+## EXTENDING THE MODEL
+
+(suggested things to add or change in the Code tab to make the model more complicated, detailed, accurate, etc.)
+
+## NETLOGO FEATURES
+
+(interesting or unusual features of NetLogo that the model uses, particularly in the Code tab; or where workarounds were needed for missing features)
+
+## RELATED MODELS
+
+(models in the NetLogo Models Library and elsewhere which are of related interest)
+
+## CREDITS AND REFERENCES
+
+(a reference to the model's URL on the web if it has one, as well as any other necessary credits, citations, and links)
+@#$#@#$#@
+default
+true
+0
+Polygon -7500403 true true 150 5 40 250 150 205 260 250
+
+airplane
+true
+0
+Polygon -7500403 true true 150 0 135 15 120 60 120 105 15 165 15 195 120 180 135 240 105 270 120 285 150 270 180 285 210 270 165 240 180 180 285 195 285 165 180 105 180 60 165 15
+
+arrow
+true
+0
+Polygon -7500403 true true 150 0 0 150 105 150 105 293 195 293 195 150 300 150
+
+box
+false
+0
+Polygon -7500403 true true 150 285 285 225 285 75 150 135
+Polygon -7500403 true true 150 135 15 75 150 15 285 75
+Polygon -7500403 true true 15 75 15 225 150 285 150 135
+Line -16777216 false 150 285 150 135
+Line -16777216 false 150 135 15 75
+Line -16777216 false 150 135 285 75
+
+bug
+true
+0
+Circle -7500403 true true 96 182 108
+Circle -7500403 true true 110 127 80
+Circle -7500403 true true 110 75 80
+Line -7500403 true 150 100 80 30
+Line -7500403 true 150 100 220 30
+
+butterfly
+true
+0
+Polygon -7500403 true true 150 165 209 199 225 225 225 255 195 270 165 255 150 240
+Polygon -7500403 true true 150 165 89 198 75 225 75 255 105 270 135 255 150 240
+Polygon -7500403 true true 139 148 100 105 55 90 25 90 10 105 10 135 25 180 40 195 85 194 139 163
+Polygon -7500403 true true 162 150 200 105 245 90 275 90 290 105 290 135 275 180 260 195 215 195 162 165
+Polygon -16777216 true false 150 255 135 225 120 150 135 120 150 105 165 120 180 150 165 225
+Circle -16777216 true false 135 90 30
+Line -16777216 false 150 105 195 60
+Line -16777216 false 150 105 105 60
+
+car
+false
+0
+Polygon -7500403 true true 300 180 279 164 261 144 240 135 226 132 213 106 203 84 185 63 159 50 135 50 75 60 0 150 0 165 0 225 300 225 300 180
+Circle -16777216 true false 180 180 90
+Circle -16777216 true false 30 180 90
+Polygon -16777216 true false 162 80 132 78 134 135 209 135 194 105 189 96 180 89
+Circle -7500403 true true 47 195 58
+Circle -7500403 true true 195 195 58
+
+circle
+false
+0
+Circle -7500403 true true 0 0 300
+
+circle 2
+false
+0
+Circle -7500403 true true 0 0 300
+Circle -16777216 true false 30 30 240
+
+cow
+false
+0
+Polygon -7500403 true true 200 193 197 249 179 249 177 196 166 187 140 189 93 191 78 179 72 211 49 209 48 181 37 149 25 120 25 89 45 72 103 84 179 75 198 76 252 64 272 81 293 103 285 121 255 121 242 118 224 167
+Polygon -7500403 true true 73 210 86 251 62 249 48 208
+Polygon -7500403 true true 25 114 16 195 9 204 23 213 25 200 39 123
+
+cylinder
+false
+0
+Circle -7500403 true true 0 0 300
+
+dot
+false
+0
+Circle -7500403 true true 90 90 120
+
+face happy
+false
+0
+Circle -7500403 true true 8 8 285
+Circle -16777216 true false 60 75 60
+Circle -16777216 true false 180 75 60
+Polygon -16777216 true false 150 255 90 239 62 213 47 191 67 179 90 203 109 218 150 225 192 218 210 203 227 181 251 194 236 217 212 240
+
+face neutral
+false
+0
+Circle -7500403 true true 8 7 285
+Circle -16777216 true false 60 75 60
+Circle -16777216 true false 180 75 60
+Rectangle -16777216 true false 60 195 240 225
+
+face sad
+false
+0
+Circle -7500403 true true 8 8 285
+Circle -16777216 true false 60 75 60
+Circle -16777216 true false 180 75 60
+Polygon -16777216 true false 150 168 90 184 62 210 47 232 67 244 90 220 109 205 150 198 192 205 210 220 227 242 251 229 236 206 212 183
+
+fish
+false
+0
+Polygon -1 true false 44 131 21 87 15 86 0 120 15 150 0 180 13 214 20 212 45 166
+Polygon -1 true false 135 195 119 235 95 218 76 210 46 204 60 165
+Polygon -1 true false 75 45 83 77 71 103 86 114 166 78 135 60
+Polygon -7500403 true true 30 136 151 77 226 81 280 119 292 146 292 160 287 170 270 195 195 210 151 212 30 166
+Circle -16777216 true false 215 106 30
+
+flag
+false
+0
+Rectangle -7500403 true true 60 15 75 300
+Polygon -7500403 true true 90 150 270 90 90 30
+Line -7500403 true 75 135 90 135
+Line -7500403 true 75 45 90 45
+
+flower
+false
+0
+Polygon -10899396 true false 135 120 165 165 180 210 180 240 150 300 165 300 195 240 195 195 165 135
+Circle -7500403 true true 85 132 38
+Circle -7500403 true true 130 147 38
+Circle -7500403 true true 192 85 38
+Circle -7500403 true true 85 40 38
+Circle -7500403 true true 177 40 38
+Circle -7500403 true true 177 132 38
+Circle -7500403 true true 70 85 38
+Circle -7500403 true true 130 25 38
+Circle -7500403 true true 96 51 108
+Circle -16777216 true false 113 68 74
+Polygon -10899396 true false 189 233 219 188 249 173 279 188 234 218
+Polygon -10899396 true false 180 255 150 210 105 210 75 240 135 240
+
+house
+false
+0
+Rectangle -7500403 true true 45 120 255 285
+Rectangle -16777216 true false 120 210 180 285
+Polygon -7500403 true true 15 120 150 15 285 120
+Line -16777216 false 30 120 270 120
+
+leaf
+false
+0
+Polygon -7500403 true true 150 210 135 195 120 210 60 210 30 195 60 180 60 165 15 135 30 120 15 105 40 104 45 90 60 90 90 105 105 120 120 120 105 60 120 60 135 30 150 15 165 30 180 60 195 60 180 120 195 120 210 105 240 90 255 90 263 104 285 105 270 120 285 135 240 165 240 180 270 195 240 210 180 210 165 195
+Polygon -7500403 true true 135 195 135 240 120 255 105 255 105 285 135 285 165 240 165 195
+
+line
+true
+0
+Line -7500403 true 150 0 150 300
+
+line half
+true
+0
+Line -7500403 true 150 0 150 150
+
+pentagon
+false
+0
+Polygon -7500403 true true 150 15 15 120 60 285 240 285 285 120
+
+person
+false
+0
+Circle -7500403 true true 110 5 80
+Polygon -7500403 true true 105 90 120 195 90 285 105 300 135 300 150 225 165 300 195 300 210 285 180 195 195 90
+Rectangle -7500403 true true 127 79 172 94
+Polygon -7500403 true true 195 90 240 150 225 180 165 105
+Polygon -7500403 true true 105 90 60 150 75 180 135 105
+
+plant
+false
+0
+Rectangle -7500403 true true 135 90 165 300
+Polygon -7500403 true true 135 255 90 210 45 195 75 255 135 285
+Polygon -7500403 true true 165 255 210 210 255 195 225 255 165 285
+Polygon -7500403 true true 135 180 90 135 45 120 75 180 135 210
+Polygon -7500403 true true 165 180 165 210 225 180 255 120 210 135
+Polygon -7500403 true true 135 105 90 60 45 45 75 105 135 135
+Polygon -7500403 true true 165 105 165 135 225 105 255 45 210 60
+Polygon -7500403 true true 135 90 120 45 150 15 180 45 165 90
+
+sheep
+false
+15
+Circle -1 true true 203 65 88
+Circle -1 true true 70 65 162
+Circle -1 true true 150 105 120
+Polygon -7500403 true false 218 120 240 165 255 165 278 120
+Circle -7500403 true false 214 72 67
+Rectangle -1 true true 164 223 179 298
+Polygon -1 true true 45 285 30 285 30 240 15 195 45 210
+Circle -1 true true 3 83 150
+Rectangle -1 true true 65 221 80 296
+Polygon -1 true true 195 285 210 285 210 240 240 210 195 210
+Polygon -7500403 true false 276 85 285 105 302 99 294 83
+Polygon -7500403 true false 219 85 210 105 193 99 201 83
+
+square
+false
+0
+Rectangle -7500403 true true 30 30 270 270
+
+square 2
+false
+0
+Rectangle -7500403 true true 30 30 270 270
+Rectangle -16777216 true false 60 60 240 240
+
+star
+false
+0
+Polygon -7500403 true true 151 1 185 108 298 108 207 175 242 282 151 216 59 282 94 175 3 108 116 108
+
+target
+false
+0
+Circle -7500403 true true 0 0 300
+Circle -16777216 true false 30 30 240
+Circle -7500403 true true 60 60 180
+Circle -16777216 true false 90 90 120
+Circle -7500403 true true 120 120 60
+
+tree
+false
+0
+Circle -7500403 true true 118 3 94
+Rectangle -6459832 true false 120 195 180 300
+Circle -7500403 true true 65 21 108
+Circle -7500403 true true 116 41 127
+Circle -7500403 true true 45 90 120
+Circle -7500403 true true 104 74 152
+
+triangle
+false
+0
+Polygon -7500403 true true 150 30 15 255 285 255
+
+triangle 2
+false
+0
+Polygon -7500403 true true 150 30 15 255 285 255
+Polygon -16777216 true false 151 99 225 223 75 224
+
+truck
+false
+0
+Rectangle -7500403 true true 4 45 195 187
+Polygon -7500403 true true 296 193 296 150 259 134 244 104 208 104 207 194
+Rectangle -1 true false 195 60 195 105
+Polygon -16777216 true false 238 112 252 141 219 141 218 112
+Circle -16777216 true false 234 174 42
+Rectangle -7500403 true true 181 185 214 194
+Circle -16777216 true false 144 174 42
+Circle -16777216 true false 24 174 42
+Circle -7500403 false true 24 174 42
+Circle -7500403 false true 144 174 42
+Circle -7500403 false true 234 174 42
+
+turtle
+true
+0
+Polygon -10899396 true false 215 204 240 233 246 254 228 266 215 252 193 210
+Polygon -10899396 true false 195 90 225 75 245 75 260 89 269 108 261 124 240 105 225 105 210 105
+Polygon -10899396 true false 105 90 75 75 55 75 40 89 31 108 39 124 60 105 75 105 90 105
+Polygon -10899396 true false 132 85 134 64 107 51 108 17 150 2 192 18 192 52 169 65 172 87
+Polygon -10899396 true false 85 204 60 233 54 254 72 266 85 252 107 210
+Polygon -7500403 true true 119 75 179 75 209 101 224 135 220 225 175 261 128 261 81 224 74 135 88 99
+
+wheel
+false
+0
+Circle -7500403 true true 3 3 294
+Circle -16777216 true false 30 30 240
+Line -7500403 true 150 285 150 15
+Line -7500403 true 15 150 285 150
+Circle -7500403 true true 120 120 60
+Line -7500403 true 216 40 79 269
+Line -7500403 true 40 84 269 221
+Line -7500403 true 40 216 269 79
+Line -7500403 true 84 40 221 269
+
+wolf
+false
+0
+Polygon -16777216 true false 253 133 245 131 245 133
+Polygon -7500403 true true 2 194 13 197 30 191 38 193 38 205 20 226 20 257 27 265 38 266 40 260 31 253 31 230 60 206 68 198 75 209 66 228 65 243 82 261 84 268 100 267 103 261 77 239 79 231 100 207 98 196 119 201 143 202 160 195 166 210 172 213 173 238 167 251 160 248 154 265 169 264 178 247 186 240 198 260 200 271 217 271 219 262 207 258 195 230 192 198 210 184 227 164 242 144 259 145 284 151 277 141 293 140 299 134 297 127 273 119 270 105
+Polygon -7500403 true true -1 195 14 180 36 166 40 153 53 140 82 131 134 133 159 126 188 115 227 108 236 102 238 98 268 86 269 92 281 87 269 103 269 113
+
+x
+false
+0
+Polygon -7500403 true true 270 75 225 30 30 225 75 270
+Polygon -7500403 true true 30 75 75 30 270 225 225 270
+@#$#@#$#@
+NetLogo 3D 6.4.0
+@#$#@#$#@
+need-to-manually-make-preview-for-this-model
+@#$#@#$#@
+@#$#@#$#@
+<experiments>
+  <experiment name="A0 - D0" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A1 - D0" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A2 - D0" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="1"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A3 - D0" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A4 - D0" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A5 - D0" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A6 - D0" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A7 - D0" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A0 - D1" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="3"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A0 - D2" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A1 - D1" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A1 - D2" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A2 - D1" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="1"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A2 - D2" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="1"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A3 - D1" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A3 - D2" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A4 - D1" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A4 - D2" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A5 - D1" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A5 - D2" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A6 - D1" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A6 - D2" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A0 - D3" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A7 - D1" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A1 - D3" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A2 - D3" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A3 - D3" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A4 - D3" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A7 - D2" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A5 - D3" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A7 - D3" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+  <experiment name="A6 - D3" repetitions="10" runMetricsEveryStep="true">
+    <setup>setup</setup>
+    <go>go</go>
+    <timeLimit steps="10"/>
+    <metric>mean [soil_water_retention] of patches</metric>
+    <metric>vegetation</metric>
+    <metric>biodiversity</metric>
+    <metric>socioeconomic</metric>
+    <enumeratedValueSet variable="drought_duration">
+      <value value="2"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_planting">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="NBS_attractiveness">
+      <value value="0.5"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="drought?">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="soil_temperature">
+      <value value="298"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="tree_plant_rate">
+      <value value="10"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_rec_type">
+      <value value="&quot;moderate&quot;"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="rip_reveg_rate">
+      <value value="0"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="riparian_revegetation">
+      <value value="false"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="meander_reconstruction">
+      <value value="true"/>
+    </enumeratedValueSet>
+    <enumeratedValueSet variable="flood_intensity">
+      <value value="&quot;2&quot;"/>
+    </enumeratedValueSet>
+  </experiment>
+</experiments>
+@#$#@#$#@
+@#$#@#$#@
+default
+0.0
+-0.2 0 0.0 1.0
+0.0 1 1.0 0.0
+0.2 0 0.0 1.0
+link direction
+true
+0
+Line -7500403 true 150 150 90 180
+Line -7500403 true 150 150 210 180
+@#$#@#$#@
+0
+@#$#@#$#@
